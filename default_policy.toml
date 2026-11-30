@@ -1,0 +1,254 @@
+# The default config of agy_bridge.py: what the bridge answers to each
+# permission request an Antigravity (`agy acp`) session sends. README.md
+# describes the format; copy this file to start your own and pass it with
+# --config.
+#
+# A request is a tool call with an ACP `kind`. Reads and searches are allowed
+# inside the repository (and its worktree directory) and escalated outside it.
+# Edits, deletes and moves are allowed inside the session's write root (its
+# worktree, or a concept session's notes folder) and denied anywhere else.
+# A command line is split into simple commands on ; && || | & ( ) and newlines,
+# each is normalised (wrappers, interpreters and git's global options peeled
+# off) and matched against [[rule]] below, FIRST MATCH WINS; a command no rule
+# matches is escalated. The line's decision is the strictest of its commands:
+# deny over escalate over allow. A construct the matcher cannot see through
+# (backticks, $( ), subshells, heredocs, loops, $VAR in a checked position)
+# never yields allow.
+#
+# This default lets an agent read the repository, edit and commit in its own
+# worktree and run read-only commands. Tests, builds, package managers and
+# the network escalate (add allow rules for your project's commands; the
+# examples are at the end). Pushes, gh/glab mutations, writes outside the
+# worktree and reads of credentials are denied.
+
+[agy]
+argv = ["agy", "acp", "--cli_dir_name", "agy-bridge"]
+# agy reads this directory's settings.json; the bridge writes `ask` into it so
+# every command, write and out-of-workspace read reaches the policy instead of
+# the user's own agy allow-list.
+settings_dir = "~/.gemini/antigravity-cli/agy-bridge"
+ask = ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)",
+       "execute_url(*)", "mcp(*)", "unsandboxed(*)"]
+# where agy keeps a conversation's artifacts, generated images among them
+brain_dir = "~/.gemini/antigravity-cli/brain"
+# an id from `agy models`; empty: agy's own default
+default_model = ""
+log_root = "~/.cache/agy-bridge"
+# follow-up turns the bridge sends by itself after a turn that ended on a denial
+auto_continue = 3
+
+[worktree]
+# a worker's worktree is <dir>/<name>; a relative dir is under the repository
+# (the bridge adds it to .git/info/exclude). `create` runs in the repository
+# when the worktree does not exist: {name}, {path}, {repo} and {python} are
+# replaced.
+dir = ".agy-worktrees"
+create = ["git", "worktree", "add", "-b", "agy/{name}", "{path}"]
+
+[brief]
+# prepended to a session's task. {{task}}, {{repo}}, {{worktree}},
+# {{branch}}, {{boards}} and (concept) {{notes}} are replaced. A relative
+# path is read beside this file, else beside the bridge.
+worker = "briefs/worker.md"
+concept = "briefs/concept.md"
+
+[boards]
+# the ids agy_start's `boards` takes, for a project whose agents drive named
+# devices (a rule with check = "boards" then allows only the session's own):
+# ids = ["dev1", "dev2"], and/or the first group of id_regex in each file
+# matching glob under the repository.
+# glob = "boards/*/board.toml"
+# id_regex = '^id\s*=\s*"([^"]+)"'
+
+[tools]
+# agy tool names allowed whatever their kind. agy delegates image making to
+# its image-generator sub-agent; invoking a sub-agent asks no permission, and
+# a sub-agent's own tool calls reach this policy like the session's.
+allow = ["generate_image"]
+read_kinds = ["read", "search"]
+write_kinds = ["edit", "delete", "move"]
+exec_kinds = ["execute"]
+
+[paths]
+# path components never written, even inside the write root
+deny_write_parts = [".git"]
+# never read, wherever they are: a pattern with * matches the whole path or
+# the file name, any other path matches itself and everything under it
+deny_read = ["~/.ssh", "~/.gnupg", "~/.gemini/oauth_creds.json",
+             "~/.gemini/google_accounts.json", "~/.config/gh",
+             "~/.config/glab-cli", "~/.netrc", "~/.git-credentials",
+             "~/.aws", "~/.azure", "~/.config/gcloud", "~/.kube",
+             "~/.docker/config.json", "~/.npmrc", "~/.pypirc",
+             "~/.password-store", "~/.local/share/keyrings",
+             "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+             "**/.env", "**/.env.*", "**/credentials.json", "**/*.p12",
+             "**/*.pfx", "**/*.keystore"]
+
+[shell]
+# env assignments that redirect git or the loader: the line escalates
+env_escalate = ["GIT_*", "PATH", "LD_*", "PYTHONPATH", "BASH_ENV", "ENV"]
+# wrappers peeled off in front of the real command (flock is handled apart:
+# its lock file is recorded for the `lock` check)
+wrappers = ["env", "timeout", "nice", "nohup", "time", "stdbuf", "exec",
+            "command", "ionice"]
+# shells whose -c string is analysed as a command line of its own
+shells = ["bash", "sh", "zsh", "dash"]
+# words that make a line unanalysable (loops, conditionals, functions)
+keywords = ["if", "then", "else", "elif", "fi", "for", "while", "until", "do",
+            "done", "case", "esac", "function", "select", "{", "}", "!"]
+# commands that only read: their path arguments must lie in the repository
+read_only = ["ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg",
+             "wc", "sort", "uniq", "cut", "tr", "diff", "cmp", "echo",
+             "printf", "pwd", "true", "false", "which", "file", "stat", "du",
+             "df", "basename", "dirname", "realpath", "readlink", "date",
+             "column", "nl", "less", "more", "tree", "sha256sum", "md5sum",
+             "xxd", "hexdump", "od", "strings", "jq", "test", "[", "sleep",
+             "seq", "comm", "paste", "fold", "rev", "tac", "expand", "fmt",
+             "nproc", "uname", "whoami", "id", "type", "cd", "pushd", "popd"]
+
+# --- rules: argv patterns match the normalised argv as a prefix; a pattern is
+# a glob or a list of globs. `any` matches when some later argument matches
+# one of its globs. `check` names a test in the bridge that can only make an
+# allow stricter (README.md lists them).
+
+# publishing belongs to the agent that started the session
+[[rule]]
+argv = ["git", "push"]
+action = "deny"
+why = "agents never push: the main session lands work"
+[[rule]]
+argv = ["git", "send-pack"]
+action = "deny"
+why = "agents never push: the main session lands work"
+
+# GitHub and GitLab: reading only
+[[rule]]
+argv = [["gh", "glab"], ["issue", "pr", "mr", "run", "workflow", "release", "repo", "label", "ci"], ["view", "list", "status", "diff", "checks", "watch", "trace"]]
+action = "allow"
+[[rule]]
+argv = [["gh", "glab"], "search"]
+action = "allow"
+[[rule]]
+argv = [["gh", "glab"], "api"]
+action = "allow"
+check = "api_get"
+why = "only GET requests: gh/glab mutations are the main session's"
+[[rule]]
+argv = [["gh", "glab"]]
+action = "deny"
+why = "gh/glab mutations are the main session's"
+
+# disks, passwords, privilege
+[[rule]]
+argv = [["mkfs*", "mke2fs", "mkdosfs", "wipefs", "fdisk", "sfdisk", "cfdisk", "parted", "sgdisk", "gdisk", "blkdiscard", "shred"]]
+action = "deny"
+why = "erasing or formatting a disk is never an agent's call"
+[[rule]]
+argv = ["dd"]
+any = ["of=/dev/*"]
+action = "deny"
+why = "erasing or formatting a disk is never an agent's call"
+[[rule]]
+argv = [["passwd", "chpasswd", "usermod", "smbpasswd", "htpasswd", "ssh-keygen", "ssh-add", "gpg"]]
+action = "deny"
+why = "changing passwords or keys is never an agent's call"
+[[rule]]
+argv = [["sudo", "su", "doas", "pkexec"]]
+action = "deny"
+why = "no privilege escalation"
+
+# git: read freely; stage and commit in the session's worktree
+[[rule]]
+argv = ["git", ["status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "grep", "blame", "describe", "shortlog", "cat-file", "merge-base", "rev-list", "name-rev", "check-ignore", "whatchanged", "reflog"]]
+action = "allow"
+[[rule]]
+argv = ["git", "branch"]
+any = ["-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force", "--set-upstream-to*", "-u"]
+action = "escalate"
+why = "changes a branch"
+[[rule]]
+argv = ["git", ["branch", "worktree"]]
+any = ["add", "remove", "move", "prune", "lock", "unlock", "repair"]
+action = "escalate"
+why = "changes the set of worktrees"
+[[rule]]
+argv = ["git", ["branch", "worktree"]]
+action = "allow"
+[[rule]]
+argv = ["git", "commit"]
+any = ["--no-verify", "-n"]
+action = "escalate"
+why = "skips the repository's commit hooks"
+[[rule]]
+argv = ["git", ["add", "commit", "restore", "rm", "mv"]]
+action = "allow"
+check = "git_here"
+why = "git changes happen only in the session's worktree"
+
+# files: writes only inside the write root
+[[rule]]
+argv = [["rm", "rmdir", "mkdir", "touch", "chmod", "truncate", "tee", "unlink"]]
+action = "allow"
+check = "write_args"
+why = "writes only inside the session's worktree"
+[[rule]]
+argv = [["cp", "mv", "ln", "install", "rsync"]]
+action = "allow"
+check = "write_args"
+why = "writes only inside the session's worktree"
+[[rule]]
+argv = ["sed"]
+any = ["-i*", "--in-place*"]
+action = "allow"
+check = "write_args"
+why = "writes only inside the session's worktree"
+[[rule]]
+argv = [["sed", "awk", "gawk", "mawk"]]
+action = "allow"
+check = "script_reads"
+[[rule]]
+argv = ["find"]
+any = ["-delete", "-exec*", "-ok*", "-fprint*", "-fls"]
+action = "escalate"
+why = "find that deletes or runs commands"
+[[rule]]
+argv = [["find", "fd"]]
+action = "allow"
+check = "read_args"
+
+# the read-only commands of [shell] read_only
+[[rule]]
+argv = ["@read_only"]
+action = "allow"
+check = "read_args"
+why = "reads outside the repository need the main session"
+
+# Everything else escalates: tests, builds, interpreters, package managers,
+# the network. To let a project's own commands run, add rules in your copy
+# (first match wins: a deny goes before the allow it narrows), for example:
+#
+# [[rule]]
+# argv = [["pytest", "py.test"]]
+# action = "allow"
+# [[rule]]
+# argv = ["python", "-m", "pytest"]
+# action = "allow"
+# [[rule]]
+# argv = ["make"]
+# any = ["install", "deploy", "publish*", "release*"]
+# action = "deny"
+# why = "installing and publishing are the main session's"
+# [[rule]]
+# argv = ["make"]
+# action = "allow"
+# check = "make_here"
+# why = "make runs in the session's worktree"
+# [[rule]]
+# argv = ["npm", ["test", "run"]]
+# action = "allow"
+# [[rule]]
+# argv = ["tools/heavy_suite.sh"]
+# action = "allow"
+# check = "lock"
+# lock = "~/.cache/heavy.lock"
+# why = "the heavy suite runs as `flock ~/.cache/heavy.lock tools/heavy_suite.sh`"
