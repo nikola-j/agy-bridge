@@ -10,6 +10,9 @@
   to wait unseen until the caller polled `agy_status`.
 - Each session writes `state.json` (its state and pending request ids) to
   its log folder on every state change.
+- A backslash-newline in a command line continues the command, as in sh.
+  It used to end it, so each continued line was judged as a command of its
+  own and escalated.
 
 ## 0.1.0 (2026-11-30)
 

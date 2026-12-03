@@ -609,3 +609,11 @@ def test_the_server_runs_as_a_process(tree, tmp_path):
     r = [json.loads(line) for line in out.splitlines()]
     assert r[0]["result"]["serverInfo"]["name"] == "agy-bridge"
     assert len(r[1]["result"]["tools"]) == 7
+
+
+def test_a_backslash_newline_continues_the_command(tree):
+    main, wt = tree
+    pol = ab.Policy(ab.Config(ab.DEFAULT_CONFIG).data, main=main,
+                    write_root=wt, cwd=wt)
+    assert pol.command("git status \\\n  --short \\\n  docs")[0] == ab.ALLOW
+    assert pol.command("git status \\\n  --short\ngit push")[0] == ab.DENY

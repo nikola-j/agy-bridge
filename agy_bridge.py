@@ -468,7 +468,10 @@ class Policy:
         if "<<" in line.replace("<<<", ""):
             results.append((ESCALATE, "a heredoc hides its text"))
         try:
-            segments = self._split(line.replace("\n", " ; "))
+            # a backslash-newline continues the command, as in sh; any
+            # other newline ends one
+            segments = self._split(re.sub(r"\\\r?\n", " ", line)
+                                   .replace("\n", " ; "))
         except ValueError as e:
             return ESCALATE, "cannot parse the command line (%s)" % e
         state = _State(cwd or self.cwd)
