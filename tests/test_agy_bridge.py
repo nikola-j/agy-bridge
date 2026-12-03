@@ -448,6 +448,29 @@ def test_a_session_allows_denies_escalates_and_continues(bridge, tree,
         "turn 3 heard: and one more"
 
 
+def test_watch_exits_when_the_session_needs_its_caller(bridge, tree, capsys):
+    """agy_start, agy_send and agy_decide return a `watch` command line; the
+    watch blocks while the session runs and exits on an escalated request
+    and again when the turn ends, naming why."""
+    script(dict(name="run_command", kind="execute", title="pytest",
+                raw=dict(CommandLine="pytest -q")))
+    got = bridge.call("agy_start", {"task": "t", "worktree": "wt"})
+    sid = got["id"]
+    assert " watch %s" % sid in got["watch"]
+    log = Path(got["logs"])
+    assert ab.watch(log, every=0.05) == 0
+    assert "waits for agy_decide: p1" in capsys.readouterr().out
+    st = bridge.call("agy_status", {"id": sid})
+    assert st["state"] == "waiting"
+    got = bridge.call("agy_decide", {"id": sid, "request_id": "p1",
+                                     "decision": "allow"})
+    assert " watch %s" % sid in got["watch"]
+    assert ab.watch(log, every=0.05) == 0
+    assert "turn ended" in capsys.readouterr().out
+    assert json.loads((log / "state.json").read_text())["state"] == "idle"
+    assert ab.watch(log.parent / "nobody", every=0.05) == 2
+
+
 def test_a_session_makes_a_git_worktree(bridge, tree):
     main, _ = tree
     script()

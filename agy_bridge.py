@@ -48,7 +48,7 @@ import time
 import uuid
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "default_policy.toml"
@@ -1344,6 +1344,27 @@ class Session:
             self.acp.notify("session/cancel", {"sessionId": self.acp_sid})
             threading.Timer(10, self.acp.close).start()
 
+    # the state on disk: `agy_bridge.py watch` reads it ----------------------
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, value):
+        self._state = value
+        self._write_state()
+
+    def _write_state(self):
+        try:
+            tmp = self.log_dir / "state.json.tmp"
+            tmp.write_text(json.dumps({
+                "state": self._state, "t": time.time(),
+                "pending": sorted(getattr(self, "pending", {}) or {}),
+                "turns": getattr(self, "turns", 0)}))
+            os.replace(tmp, self.log_dir / "state.json")
+        except OSError:
+            pass
+
     def status(self, last=12):
         with self.lock:
             lines = []
@@ -1412,7 +1433,9 @@ TOOLS = [
      "git worktree under the config's worktree directory (made when it does "
      "not exist), under the config's policy, with the config's brief "
      "prepended to the task. kind=concept makes images and notes only: no "
-     "worktree, no repository writes, no commands.",
+     "worktree, no repository writes, no commands. The result's `watch` is a "
+     "command line: run it in the background, and its exit tells you the "
+     "session needs you (a request to decide, or its turn ended).",
      "inputSchema": {"type": "object", "properties": {
          "task": {"type": "string", "description": "what the worker does"},
          "worktree": {"type": "string", "description":
@@ -1427,7 +1450,7 @@ TOOLS = [
          "required": ["task"]}},
     {"name": "agy_send",
      "description": "Queue a follow-up message; it is sent when the "
-     "current turn ends.",
+     "current turn ends. Run the result's `watch` in the background.",
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string"}, "message": {"type": "string"}},
          "required": ["id", "message"]}},
@@ -1447,7 +1470,8 @@ TOOLS = [
     {"name": "agy_decide",
      "description": "Answer an escalated permission request (an id from "
      "agy_status's pending list) with allow or deny; a note reaches the "
-     "agent with the next turn.",
+     "agent with the next turn. Run the result's `watch` in the "
+     "background.",
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string"}, "request_id": {"type": "string"},
          "decision": {"type": "string", "enum": ["allow", "deny"]},
@@ -1498,6 +1522,14 @@ class Bridge:
             sid = "%s-%d" % (base, n)
         return sid
 
+    def watch_command(self, sid):
+        """The command line the caller runs in the background: it exits when
+        session `sid` needs the caller."""
+        line = [sys.executable, os.path.abspath(__file__), "watch", sid]
+        if self.conf.path:
+            line += ["--config", str(self.conf.path)]
+        return " ".join(shlex.quote(x) for x in line)
+
     def call(self, name, a):
         if name == "agy_start":
             if self.repo_error:
@@ -1541,7 +1573,8 @@ class Bridge:
                             self.cfg["default_model"] or None)
                 self.sessions[sid] = s
             s.start()
-            return {"id": sid, "state": s.state, "logs": str(s.log_dir)}
+            return {"id": sid, "state": s.state, "logs": str(s.log_dir),
+                    "watch": self.watch_command(sid)}
         if name == "agy_status":
             if not a.get("id"):
                 return {"sessions": [{"id": s.id, "kind": s.kind,
@@ -1552,7 +1585,7 @@ class Bridge:
         s = self._session(a.get("id"))
         if name == "agy_send":
             return {"id": s.id, "queued": s.send(a["message"]),
-                    "state": s.state}
+                    "state": s.state, "watch": self.watch_command(s.id)}
         if name == "agy_result":
             with s.lock:
                 return {"id": s.id, "state": s.state, "stop": s.stop_reason,
@@ -1563,7 +1596,8 @@ class Bridge:
             if d not in (ALLOW, DENY):
                 raise ValueError("decision is allow or deny")
             s.decide(a["request_id"], d, a.get("note"))
-            return {"id": s.id, "state": s.state}
+            return {"id": s.id, "state": s.state,
+                    "watch": self.watch_command(s.id)}
         if name == "agy_cancel":
             s.cancel()
             return {"id": s.id, "state": s.state}
@@ -1630,6 +1664,37 @@ def serve(bridge, inp=sys.stdin, out=sys.stdout):
         bridge.close()
 
 
+WATCH_STOPS = {
+    "waiting": "a request waits for agy_decide",
+    "idle": "its turn ended: agy_result has its answer",
+    "exited": "agy exited: agy_status has the error",
+    "failed": "it failed: agy_status has the error",
+    "cancelled": "it was cancelled",
+}
+
+
+def watch(log_dir, every=2.0):
+    """Block until the session in `log_dir` needs its caller, then print
+    why. Run in the background after agy_start, agy_send and agy_decide: its
+    exit is the caller's notification, which a stdio MCP server cannot send."""
+    f = Path(log_dir) / "state.json"
+    if not Path(log_dir).is_dir():
+        print("no session at %s" % log_dir)
+        return 2
+    while True:
+        try:
+            st = json.loads(f.read_text())
+        except (OSError, ValueError):
+            st = {}
+        why = WATCH_STOPS.get(st.get("state"))
+        if why:
+            print("agy %s: %s%s" % (Path(log_dir).name, why,
+                                    ": " + ", ".join(st["pending"])
+                                    if st.get("pending") else ""))
+            return 0
+        time.sleep(every)
+
+
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", "--policy", dest="config",
@@ -1649,8 +1714,16 @@ def main(argv=None):
     c.add_argument("--boards", default="")
     c.add_argument("--worktree", default="check",
                    help="the worktree name it runs in (default: check)")
+    w = sub.add_parser("watch", parents=[common],
+                       help="block until a session needs its caller: a "
+                       "request escalated, its turn ended, or it stopped")
+    w.add_argument("id")
+    w.add_argument("--every", type=float, default=2.0,
+                   help="seconds between looks (default: 2)")
     a = ap.parse_args(argv)
     conf = Config(getattr(a, "config", None))
+    if a.cmd == "watch":
+        return watch(Path(_real(conf.agy["log_root"])) / a.id, a.every)
     if a.cmd == "check":
         main = repo_root(getattr(a, "repo", None))
         root = conf.worktree_root(main)

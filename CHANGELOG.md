@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-12-03)
+
+- `agy_bridge.py watch ID`: blocks until a session needs its caller (a
+  request escalated, its turn ended, or it stopped), prints why and exits.
+  `agy_start`, `agy_send` and `agy_decide` return the exact `watch` command
+  line, and their descriptions tell the caller to run it in the background:
+  a stdio MCP server cannot wake its caller, and an escalated request used
+  to wait unseen until the caller polled `agy_status`.
+- Each session writes `state.json` (its state and pending request ids) to
+  its log folder on every state change.
+
 ## 0.1.0 (2026-11-30)
 
 - An MCP stdio server that runs `agy acp` sessions as background workers:

@@ -73,9 +73,19 @@ says why it cannot start a session.
 
 A session's states are `starting`, `creating worktree`, `running`, `waiting`
 (a request is escalated), `idle` (the turn ended), `cancelled`, `exited` and
-`failed`. A typical loop: `agy_start`, then `agy_status` until `waiting` or
-`idle`; answer each pending request with `agy_decide`; read `agy_result`;
-`agy_send` a follow-up or stop.
+`failed`. A typical loop: `agy_start`, then run the `watch` command line it
+returns in the background; when the watch exits, `agy_status` shows a
+pending request to answer with `agy_decide`, or the turn ended and
+`agy_result` has its answer; `agy_send` a follow-up or stop. `agy_send` and
+`agy_decide` return a `watch` too: start it again after each.
+
+**Why a watch.** A stdio MCP server can answer calls but cannot wake its
+caller, so a request escalated while the caller is busy elsewhere would wait
+unseen. `agy_bridge.py watch ID` blocks until the session needs its caller
+(`waiting`, `idle`, `exited`, `failed` or `cancelled`), prints why and exits;
+a client that notifies on a background command's exit, such as Claude Code,
+gets that exit as its notification. It reads `state.json` in the session's
+log folder, which the bridge rewrites on every state change.
 
 **`kind="worker"`** (the default) works in `<worktree dir>/<worktree>`,
 created with the config's `[worktree] create` command when it does not exist
@@ -238,6 +248,7 @@ afford, the same as any agent with a shell.
 Each session keeps `<log_root>/<id>/`: `brief.md` (the first prompt),
 `acp.jsonl` (every protocol line), `decisions.jsonl` (every decision, the
 policy's and the caller's), `events.jsonl`, `result.md`, `meta.json`,
+`state.json` (the state and the pending request ids, for `watch`),
 `agy.stderr`, `worktree.log` when it made the worktree, `notes/` for a
 concept session, and `images/`.
 
